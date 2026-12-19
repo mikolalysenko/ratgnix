@@ -8,6 +8,7 @@ rattle_binary(
         "//crates/http",
         "@rattle//library/std",
     ],
+    fallback = False,
     o3 = True,
     whole_program = True,
 )

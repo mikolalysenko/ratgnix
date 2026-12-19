@@ -22,6 +22,7 @@ tools/preview-toolchain.sh ../rattle     # pinned Rattle source and compiler, ch
 make dev RATTLE=../rattle/rattle         # seconds, proves nothing: for iteration only
 make test RATTLE=../rattle/rattle        # the test suite, against the unproved build
 make check                               # Bazel: prove every goal, then optimize
+make test-checked                        # check verdicts and run tests on all three checked programs
 build/ratgnix-dev -c conf/http1.conf     # proxy :8080 to two backends on :9001 and :9002
 ```
 

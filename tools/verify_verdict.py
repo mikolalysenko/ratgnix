@@ -22,6 +22,7 @@ OMISSIONS = {
 }
 PROGRAMS = {"ratgnix": "ratgnix", "h1check": "tools/h1check/h1check", "h2check": "tools/h2check/h2check"}
 COMPILER_PATH = "external/rattle+/rattle"
+RELEASE_FLAGS = ("-O3", "--whole-program", "--no-fallback")
 
 
 def digest(file):
@@ -108,7 +109,7 @@ def verify(graph, bindir):
         else:
             if crate not in PROGRAMS or crate in verdicts:
                 raise ValueError("unexpected or duplicate verdict for " + crate)
-            if crate == "ratgnix" and (args.count("-O3") != 1 or args.count("--whole-program") != 1):
+            if crate == "ratgnix" and any(args.count(flag) != 1 for flag in RELEASE_FLAGS):
                 raise ValueError("missing release optimization flags")
             verdicts[crate] = (output, args)
 
@@ -143,6 +144,7 @@ def verify(graph, bindir):
     server = programs.pop("ratgnix")
     return {
         "ratgnix_sha256": server.pop("sha256"),
+        "required_optimization": list(RELEASE_FLAGS),
         **server,
         "test_programs": programs,
         "library_omissions": sorted(omitted),

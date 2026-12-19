@@ -35,7 +35,7 @@ class Verdict(unittest.TestCase):
             program.with_suffix(".verdict").write_bytes(name.encode())
             deps = libs - {"h2"} if name == "h1check" else libs
             inputs = [self.proofs[dep]["arguments"][5] for dep in sorted(deps | {name})]
-            self.executables[name] = action(name, "verdict", "-O3", "--whole-program", *inputs)
+            self.executables[name] = action(name, "verdict", "-O3", "--whole-program", "--no-fallback", *inputs)
         self.graph = {"actions": list(self.proofs.values()) + list(self.executables.values())}
 
     def verify(self):
@@ -89,9 +89,13 @@ class Verdict(unittest.TestCase):
             self.verify()
 
     def test_requires_release_flags(self):
-        self.executables["ratgnix"]["arguments"].remove("--whole-program")
-        with self.assertRaisesRegex(ValueError, "optimization"):
-            self.verify()
+        arguments = self.executables["ratgnix"]["arguments"]
+        for flag in ("-O3", "--whole-program", "--no-fallback"):
+            with self.subTest(flag=flag):
+                arguments.remove(flag)
+                with self.assertRaisesRegex(ValueError, "optimization"):
+                    self.verify()
+                arguments.append(flag)
 
     def test_rejects_duplicate_action(self):
         self.graph["actions"].append(self.proofs["ratgnix"])

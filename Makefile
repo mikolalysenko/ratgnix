@@ -4,7 +4,7 @@ RATTLE ?= ../rattle/rattle
 OUT ?= build
 BAZEL ?= bazel
 
-.PHONY: all check dev fast h1check h2check test loadgen
+.PHONY: all check dev fast h1check h2check test test-checked loadgen
 all: check
 
 check:
@@ -42,10 +42,30 @@ h2check:
 		--library-crates core,os,access,heap,global,alloc,std \
 		--output $(OUT)/h2check $(inputs) $(crates) h2check=tools/h2check/src/main.rt,core,std,http,h2
 
-# Runs the suite against the unproved build. Set RATGNIX, H1CHECK and H2CHECK
-# to test other executables, such as the ones `make check` leaves in bazel-bin.
-test: dev h1check h2check
-	RATGNIX=$(abspath $(OUT))/ratgnix-dev H1CHECK=$(abspath $(OUT))/h1check H2CHECK=$(abspath $(OUT))/h2check \
+# Supply any of these executables to skip rebuilding it. The defaults are
+# unproved. Use test-checked for a fresh verdict on all three.
+ifndef RATGNIX
+test: dev
+RATGNIX := $(abspath $(OUT))/ratgnix-dev
+endif
+ifndef H1CHECK
+test: h1check
+H1CHECK := $(abspath $(OUT))/h1check
+endif
+ifndef H2CHECK
+test: h2check
+H2CHECK := $(abspath $(OUT))/h2check
+endif
+test:
+	RATGNIX="$(RATGNIX)" H1CHECK="$(H1CHECK)" H2CHECK="$(H2CHECK)" \
+		python3 -m unittest discover -s tests $(TESTFLAGS)
+
+test-checked: check
+	@set -e; actions=$$(mktemp); trap 'rm -f -- "$$actions"' EXIT; \
+		$(BAZEL) aquery 'mnemonic("Rattle(Theorem|Typing|Verdict)", deps(set(//:ratgnix //tools/h1check //tools/h2check)))' --output=jsonproto > "$$actions"; \
+		python3 tools/verify_verdict.py < "$$actions"
+	RATGNIX="$(CURDIR)/bazel-bin/ratgnix" H1CHECK="$(CURDIR)/bazel-bin/tools/h1check/h1check" \
+		H2CHECK="$(CURDIR)/bazel-bin/tools/h2check/h2check" \
 		python3 -m unittest discover -s tests $(TESTFLAGS)
 
 # A small load generator for tools/bench.py. See its first lines.
