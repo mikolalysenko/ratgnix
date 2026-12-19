@@ -56,7 +56,10 @@ pub struct Header {
 }
 
 /// The frame header at the start of `bytes`, if nine bytes are there.
-pub fn header(bytes: &[u8]) -> Option<Header> {
+#[total]
+pub fn header(bytes: &[u8]) -> Option<Header>
+    ensures { elim result [ Some h ↦ 9 ≤ length bytes.now | None ↦ length bytes.now < 9 ] }
+{
     if bytes.len() < HEADER {
         return None;
     }
@@ -71,7 +74,15 @@ pub fn header(bytes: &[u8]) -> Option<Header> {
 /// What a frame's header alone shows to be wrong with it, as the code of
 /// the connection error, or nothing. Clients open only odd streams, and
 /// this server opens none.
-pub fn precheck(header: &Header) -> Option<u32> {
+#[total]
+pub fn precheck(header: &Header) -> Option<u32>
+    ensures {
+        result ≡ None → header.now.length ≤ 16384 ×
+            (header.now.kind ≡ 4 → header.now.stream ≡ 0 × header.now.length % 6 ≡ 0) ×
+            (header.now.kind ≡ 6 → header.now.stream ≡ 0 × header.now.length ≡ 8) ×
+            (header.now.kind ≡ 8 → header.now.length ≡ 4)
+    }
+{
     if header.length > MAX_PAYLOAD {
         return Some(FRAME_SIZE_ERROR);
     }
@@ -135,7 +146,10 @@ pub fn precheck(header: &Header) -> Option<u32> {
 }
 
 /// The big-endian word at `at`, or zero if it isn't all there.
-pub fn word(bytes: &[u8], at: usize) -> u32 {
+#[total]
+pub fn word(bytes: &[u8], at: usize) -> u32
+    ensures { length bytes.now < at + 4 → result ≡ 0 }
+{
     if bytes.len() < 4 || at > bytes.len() - 4 {
         return 0;
     }
@@ -143,14 +157,19 @@ pub fn word(bytes: &[u8], at: usize) -> u32 {
 }
 
 /// The setting at `index` of a SETTINGS payload: its identifier and value.
+#[total]
 pub fn setting(payload: &[u8], index: usize) -> (u16, u32) {
-    let at = index * 6;
+    let at = match index.checked_mul(6) {
+        Some(at) => at,
+        None => return (0, 0),
+    };
     if payload.len() < 6 || at > payload.len() - 6 {
         return (0, 0);
     }
     ((payload[at] as u16) << 8 | payload[at + 1] as u16, word(payload, at + 2))
 }
 
+#[never_panics]
 fn put_word(out: &mut Writer, value: u32) {
     out.byte((value >> 24) as u8);
     out.byte((value >> 16) as u8);
@@ -160,6 +179,7 @@ fn put_word(out: &mut Writer, value: u32) {
 
 /// A frame header. Nothing is written for a payload longer than a frame
 /// may carry, and the writer is left full, as for anything that doesn't fit.
+#[never_panics]
 pub fn put_header(out: &mut Writer, length: usize, kind: u8, flags: u8, stream: u32) {
     if length > MAX_PAYLOAD {
         out.full = true;
@@ -175,6 +195,7 @@ pub fn put_header(out: &mut Writer, length: usize, kind: u8, flags: u8, stream: 
 
 /// This server's settings, and room on the connection for every stream's
 /// window at once: each stream's own window is what bounds memory.
+#[never_panics]
 pub fn greeting(out: &mut Writer, streams: u32, window: u32, header_list: u32) {
     if window > MAX_WINDOW as u32 {
         out.full = true;
@@ -193,10 +214,12 @@ pub fn greeting(out: &mut Writer, streams: u32, window: u32, header_list: u32) {
     window_update(out, 0, 0x7fff_ffff - 65535);
 }
 
+#[never_panics]
 pub fn settings_ack(out: &mut Writer) {
     put_header(out, 0, SETTINGS, ACK, 0);
 }
 
+#[never_panics]
 pub fn ping_ack(out: &mut Writer, payload: &[u8]) {
     if payload.len() != 8 {
         out.full = true;
@@ -208,6 +231,7 @@ pub fn ping_ack(out: &mut Writer, payload: &[u8]) {
 
 /// Grants `increment` more bytes, to a stream or, with stream 0, to the
 /// connection. A grant of nothing is an error to whoever receives it.
+#[never_panics]
 pub fn window_update(out: &mut Writer, stream: u32, increment: u32) {
     if increment == 0 || increment > MAX_WINDOW as u32 {
         out.full = true;
@@ -217,6 +241,7 @@ pub fn window_update(out: &mut Writer, stream: u32, increment: u32) {
     put_word(out, increment & 0x7fff_ffff);
 }
 
+#[never_panics]
 pub fn rst_stream(out: &mut Writer, stream: u32, code: u32) {
     if stream == 0 || stream > MAX_WINDOW as u32 {
         out.full = true;
@@ -226,6 +251,7 @@ pub fn rst_stream(out: &mut Writer, stream: u32, code: u32) {
     put_word(out, code);
 }
 
+#[never_panics]
 pub fn goaway(out: &mut Writer, last: u32, code: u32) {
     put_header(out, 8, GOAWAY, 0, 0);
     put_word(out, last & 0x7fff_ffff);
@@ -234,6 +260,7 @@ pub fn goaway(out: &mut Writer, last: u32, code: u32) {
 
 /// A header block as one HEADERS frame and as many CONTINUATION frames as
 /// its length needs.
+#[never_panics]
 pub fn headers(out: &mut Writer, stream: u32, block: &[u8], end_stream: bool) {
     if stream == 0 || stream > MAX_WINDOW as u32 {
         out.full = true;
@@ -241,7 +268,7 @@ pub fn headers(out: &mut Writer, stream: u32, block: &[u8], end_stream: bool) {
     }
     let mut at = 0;
     let mut kind = HEADERS;
-    loop {
+    while at <= block.len() {
         let left = block.len() - at;
         let size = if left > MAX_PAYLOAD { MAX_PAYLOAD } else { left };
         let mut flags = 0;
@@ -262,6 +289,7 @@ pub fn headers(out: &mut Writer, stream: u32, block: &[u8], end_stream: bool) {
 }
 
 /// The bytes that `headers` writes for a block of this length.
+#[total]
 pub fn headers_size(block: usize) -> usize {
     let mut frames = block / MAX_PAYLOAD;
     if frames == 0 || block % MAX_PAYLOAD != 0 {
@@ -272,7 +300,13 @@ pub fn headers_size(block: usize) -> usize {
 
 /// Where the content of a DATA or HEADERS payload lies, between its padding
 /// length, its priority fields and its padding. None if they don't fit.
-pub fn content(payload: &[u8], flags: u8, priority: bool) -> Option<(usize, usize)> {
+#[total]
+pub fn content(payload: &[u8], flags: u8, priority: bool) -> Option<(usize, usize)>
+    ensures {
+        (start end : ℕ) → result ≡ Some (start, end) →
+            start ≤ 6 × start ≤ end × end ≤ length payload.now
+    }
+{
     let mut start = 0;
     let mut end = payload.len();
     if flags & PADDED != 0 {

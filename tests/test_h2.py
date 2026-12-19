@@ -496,7 +496,38 @@ class Frames(unittest.TestCase):
             ((200, 255, 2, 16385), 6),
         ]
         for (kind, flags, stream, length), wanted in cases:
-            self.assertEqual(frame_error(kind, flags, stream, length), wanted, (kind, flags, stream, length))
+            with self.subTest(kind=kind, flags=flags, stream=stream, length=length):
+                self.assertEqual(frame_error(kind, flags, stream, length), wanted)
+                header = struct.pack(">I", length)[1:] + struct.pack(">BBI", kind, flags, stream)
+                # The precheck must fire even when none of the declared
+                # payload has arrived. Exercise the real parser too.
+                facts = dict(pairs(run("frames", header)))
+                self.assertEqual(facts["error"], str(wanted).encode())
+                self.assertEqual(facts["left"], b"0")
+
+    def test_padding_and_priority_boundaries(self):
+        data = bytearray()
+        expected = []
+        flags = h2lib.PADDED | h2lib.HAS_PRIORITY
+        # The priority flag is undefined on DATA. It must not consume
+        # five bytes there. On HEADERS these bytes precede the content.
+        for kind, priority in ((h2lib.DATA, 0), (h2lib.HEADERS, 5)):
+            data.extend(h2lib.frame(kind, flags, 1, b""))
+            expected.append(("content", b"bad"))
+            for padding in range(256):
+                for left in (-1, 0, 1):
+                    if priority + padding + left < 0:
+                        continue
+                    payload = bytes([padding]) + bytes(priority + padding + left)
+                    data.extend(h2lib.frame(kind, flags, 1, payload))
+                    if left < 0:
+                        expected.append(("content", b"bad"))
+                    else:
+                        expected.extend([("start", str(1 + priority).encode()),
+                                         ("end", str(1 + priority + left).encode())])
+        parsed = pairs(run("frames", data))
+        self.assertEqual([item for item in parsed if item[0] in ("content", "start", "end")], expected)
+        self.assertEqual(parsed[-1], ("left", b"0"))
 
 
 def frame_error(kind, flags, stream, length):
