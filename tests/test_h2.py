@@ -73,6 +73,14 @@ def expected(blocks):
 class Tables(unittest.TestCase):
     """What RFC 7541 fixes about the generated tables."""
 
+    def test_first_insert_on_a_reserved_table(self):
+        # A reserved table is also a legal argument to the public decoder.
+        blocks = [b"\x40\x01a\x01b", b"\xbe"]
+        packed = b"".join(struct.pack("<I", len(block)) + block for block in blocks)
+        expected = run("hpack", packed)
+        self.assertIn(b"entry=a\nholds=b", expected)
+        self.assertEqual(run("reserved", packed), expected)
+
     def test_code_is_complete_and_canonical(self):
         lengths = h2lib.BITS
         self.assertEqual(sum(Fraction(1, 2**bits) for bits in lengths) + Fraction(1, 2**30), 1)

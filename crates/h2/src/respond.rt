@@ -13,6 +13,10 @@ fn put_length(out: &mut Writer, length: u64) {
     let mut text = Writer::new(&mut digits, 0);
     text.decimal(length);
     let count = text.length;
+    if count > digits.len() {
+        out.full = true;
+        return;
+    }
     hpack::put_field(out, b"content-length", &digits[..count]);
 }
 

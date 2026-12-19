@@ -66,8 +66,8 @@ impl Table {
         }
     }
 
-    /// A table whose memory is set aside and not yet touched. `reset`
-    /// makes it ready.
+    /// A table whose memory is set aside and not yet touched. A reset
+    /// or the first decode initializes the storage.
     pub fn reserved() -> Option<Table> {
         let mut space = Vec::new();
         space.try_reserve_exact(SPACE).ok()?;
@@ -100,7 +100,7 @@ impl Table {
         let entry = self.entries[self.oldest % MAX_ENTRIES];
         let cost = entry.name as usize + entry.value as usize + OVERHEAD;
         self.size = if self.size > cost { self.size - cost } else { 0 };
-        self.oldest = (self.oldest + 1) % MAX_ENTRIES;
+        self.oldest = (self.oldest % MAX_ENTRIES + 1) % MAX_ENTRIES;
         self.count -= 1;
         if self.count == 0 {
             self.used = 0;
@@ -110,24 +110,31 @@ impl Table {
 
     fn resize(&mut self, limit: usize) {
         self.limit = limit;
-        while self.size > self.limit {
+        while self.size > self.limit && self.count > 0 {
             self.evict();
         }
     }
 
     /// Adds an entry as the newest, evicting the oldest until it fits. An
     /// entry larger than the whole table empties it, as the RFC says.
-    fn insert(&mut self, name: &[u8], value: &[u8]) {
+    fn insert(&mut self, name: &[u8], value: &[u8]) -> bool {
+        if name.len() > MAX_LIST || value.len() > MAX_LIST {
+            return false;
+        }
         let bytes = name.len() + value.len();
         let cost = bytes + OVERHEAD;
         if cost > self.limit {
-            while self.count > 0 {
-                self.evict();
-            }
-            return;
+            self.count = 0;
+            self.size = 0;
+            self.used = 0;
+            return true;
         }
-        while self.size + cost > self.limit || self.count == MAX_ENTRIES {
+        while self.count > 0 && (self.size.saturating_add(cost) > self.limit || self.count >= MAX_ENTRIES) {
             self.evict();
+        }
+        if self.used > SPACE || self.space.len() != SPACE || self.oldest >= MAX_ENTRIES
+            || self.count >= MAX_ENTRIES || self.size > MAX_TABLE {
+            return false;
         }
         if self.used + bytes > SPACE {
             // Move the live entries to the start. They take at most `limit`
@@ -137,7 +144,7 @@ impl Table {
                 self.space.copy_within(first..self.used, 0);
                 self.used -= first;
                 let mut i = 0;
-                while i < self.count {
+                while i < self.count && i < MAX_ENTRIES {
                     let at = (self.oldest + i) % MAX_ENTRIES;
                     let start = self.entries[at].start as usize;
                     self.entries[at].start = if start >= first { (start - first) as u16 } else { 0 };
@@ -146,7 +153,7 @@ impl Table {
             }
         }
         if self.used + bytes > SPACE {
-            return;
+            return false;
         }
         let start = self.used;
         self.space[start..start + name.len()].copy_from_slice(name);
@@ -156,6 +163,7 @@ impl Table {
         self.entries[at] = Entry { start: start as u16, name: name.len() as u16, value: value.len() as u16 };
         self.count += 1;
         self.size += cost;
+        true
     }
 
     pub fn count(&self) -> usize {
@@ -168,7 +176,7 @@ impl Table {
 
     /// The entry at a dynamic index, where 0 is the newest.
     pub fn entry(&self, index: usize) -> Option<(&[u8], &[u8])> {
-        if index >= self.count {
+        if index >= self.count || self.count > MAX_ENTRIES || self.oldest >= MAX_ENTRIES {
             return None;
         }
         let entry = self.entries[(self.oldest + self.count - 1 - index) % MAX_ENTRIES];
@@ -247,7 +255,7 @@ fn integer(block: &[u8], at: &mut usize, bits: u32) -> Option<usize> {
     if *at >= block.len() || bits == 0 || bits > 7 {
         return None;
     }
-    let mask = (1usize << bits) - 1;
+    let mask = (1usize << bits).saturating_sub(1);
     let mut value = block[*at] as usize & mask;
     *at += 1;
     if value < mask {
@@ -260,7 +268,7 @@ fn integer(block: &[u8], at: &mut usize, bits: u32) -> Option<usize> {
         }
         let byte = block[*at] as usize;
         *at += 1;
-        value += (byte & 0x7f) << shift;
+        value = value.saturating_add((byte & 0x7f) << shift);
         shift += 7;
         if value > MAX_INTEGER {
             return None;
@@ -309,7 +317,7 @@ fn string(block: &[u8], at: &mut usize, out: &mut [u8], to: usize) -> Result<usi
         while half < 2 {
             let nibble = if half == 0 { byte >> 4 } else { byte & 15 };
             half += 1;
-            let step = tables::DECODE[(state & 255) * 16 + nibble];
+            let step = tables::DECODE[(state % 256) * 16 + nibble % 16];
             if step & FAILS != 0 {
                 return Err(MALFORMED);
             }
@@ -336,6 +344,9 @@ fn string(block: &[u8], at: &mut usize, out: &mut [u8], to: usize) -> Result<usi
 /// as any bytes at all: what a request may hold is `request::build`'s to
 /// decide, before any of it is written anywhere.
 pub fn decode(block: &[u8], table: &mut Table, list: &mut List) -> u8 {
+    if table.space.len() != SPACE {
+        table.reset();
+    }
     let status = decode_fields(block, table, list);
     if status != DECODED {
         list.clear();
@@ -358,10 +369,10 @@ fn decode_fields(block: &[u8], table: &mut Table, list: &mut List) -> u8 {
                 Some(limit) => limit,
                 None => return MALFORMED,
             };
-            updates += 1;
-            if fields_seen || limit > MAX_TABLE || updates > 2 {
+            if fields_seen || limit > MAX_TABLE || updates >= 2 {
                 return MALFORMED;
             }
+            updates += 1;
             table.resize(limit);
             continue;
         }
@@ -395,7 +406,7 @@ fn decode_fields(block: &[u8], table: &mut Table, list: &mut List) -> u8 {
             };
             name_length = name.len();
             value_length = value.len();
-            if name_length + value_length > room {
+            if name_length > room || value_length > room - name_length {
                 return TOO_LARGE;
             }
             list.bytes[base..base + name_length].copy_from_slice(name);
@@ -430,18 +441,25 @@ fn decode_fields(block: &[u8], table: &mut Table, list: &mut List) -> u8 {
                 }
                 list.bytes[base..base + name_length].copy_from_slice(name);
             }
+            if name_length > room {
+                return TOO_LARGE;
+            }
             value_length = match string(block, &mut at, &mut list.bytes, base + name_length) {
                 Ok(length) => length,
                 Err(why) => return why,
             };
+        }
+        if name_length > room || value_length > room - name_length
+            || name_length > MAX_LIST || value_length > MAX_LIST || list.size > MAX_LIST {
+            return TOO_LARGE;
         }
         let end = base + name_length + value_length;
         list.size += name_length + value_length + OVERHEAD;
         if list.size > MAX_LIST || end > list.bytes.len() {
             return TOO_LARGE;
         }
-        if adds {
-            table.insert(&list.bytes[base..base + name_length], &list.bytes[base + name_length..end]);
+        if adds && !table.insert(&list.bytes[base..base + name_length], &list.bytes[base + name_length..end]) {
+            return MALFORMED;
         }
         list.fields[list.count] = Field { name: (base as u16, (base + name_length) as u16), value: ((base + name_length) as u16, end as u16) };
         list.count += 1;
@@ -457,7 +475,7 @@ pub fn put_integer(out: &mut Writer, first: u8, bits: u32, value: usize) {
         out.full = true;
         return;
     }
-    let mask = (1usize << bits) - 1;
+    let mask = (1usize << bits).saturating_sub(1);
     if value < mask {
         out.byte(first | value as u8);
         return;

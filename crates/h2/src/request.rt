@@ -235,6 +235,9 @@ pub fn build(list: &List, end_stream: bool, out: &mut Writer) -> Built {
     let mut cookies = false;
     i = regular;
     while i < list.count {
+        if fields > head::MAX_FIELDS {
+            return refused(431);
+        }
         let name = list.name(i);
         if exact(name, b"cookie") {
             // One field holds every cookie, as HTTP/1 servers expect.
@@ -261,7 +264,7 @@ pub fn build(list: &List, end_stream: bool, out: &mut Writer) -> Built {
     }
     if !end_stream && !has_length {
         out.put(b"transfer-encoding: chunked\r\n");
-        fields += 1;
+        fields = fields.saturating_add(1);
     }
     out.put(b"\r\n");
     if out.full || out.length > head::MAX_HEAD || fields > head::MAX_FIELDS {

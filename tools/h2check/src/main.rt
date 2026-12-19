@@ -61,8 +61,7 @@ fn inputs(input: &[u8]) -> Vec<&[u8]> {
     found
 }
 
-fn check_hpack(input: &[u8], out: &mut Vec<u8>) {
-    let mut table = Table::new();
+fn check_hpack(input: &[u8], out: &mut Vec<u8>, mut table: Table) {
     let mut list = List::new();
     for block in inputs(input) {
         let status = hpack::decode(block, &mut table, &mut list);
@@ -230,7 +229,13 @@ fn main() -> ExitCode {
     }
     let mut out = Vec::new();
     if args[1] == "hpack" {
-        check_hpack(&input, &mut out);
+        check_hpack(&input, &mut out, Table::new());
+    } else if args[1] == "reserved" {
+        let table = match Table::reserved() {
+            Some(table) => table,
+            None => return ExitCode::FAILURE,
+        };
+        check_hpack(&input, &mut out, table);
     } else if args[1] == "fields" {
         check_fields(&input, &mut out);
     } else if args[1] == "request" {
